@@ -216,16 +216,20 @@ function jump(B,u,dt){if(!vis(B,'hL','hR'))return 0;const y=(B.hL[1]+B.hR[1])/2;
 
 /* ---------- caméra + détection ---------- */
 let lm=null,stream=null,running=false,lastSeen=0,sm={};
+const IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 async function loadModel(){
   const {PoseLandmarker,FilesetResolver}=await import(MP+'/vision_bundle.mjs');
   const files=await FilesetResolver.forVisionTasks(MP+'/wasm');
   const make=delegate=>PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate},runningMode:'VIDEO',numPoses:1,minPoseDetectionConfidence:.4,minPosePresenceConfidence:.4,minTrackingConfidence:.4});
+  /* iPhone/iPad : le mode GPU fige la vidéo dans Safari, on calcule sur le processeur */
+  if(IOS)return await make('CPU');
   try{return await make('GPU')}catch(e){return await make('CPU')}
 }
 async function openCam(){
   if(stream)stream.getTracks().forEach(t=>t.stop());
-  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:cfg.cam,width:{ideal:720},height:{ideal:1280}}});
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:cfg.cam,width:{ideal:480},height:{ideal:640},frameRate:{ideal:30}}});
   video.srcObject=stream;video.classList.toggle('mirror',cfg.cam==='user');
+  video.onpause=()=>{if(state!=='idle'&&stream)video.play().catch(()=>{})};
   await video.play();
   await new Promise(r=>video.videoWidth?r():video.onloadedmetadata=r);
 }
@@ -299,12 +303,17 @@ $('#again').onclick=()=>{if(state==='pose'){const p=seq[si];say(p.t+' '+p.s)}els
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&state!=='idle'&&stream)keepAwake(true)});
 
 /* ---------- boucle ---------- */
-let lastDet=0;
+let lastDet=0,detGap=60,lastVT=-1,lastVTt=0;const fc=document.createElement('canvas'),fctx=fc.getContext('2d',{willReadFrequently:true});
 function loop(t){
   if(!running)return;
   const dt=Math.min(.1,(t-(lastT||t))/1000);lastT=t;
-  if(lm&&video.readyState>=2&&t-lastDet>40){lastDet=t;
-    try{const r=lm.detectForVideo(video,t);const L=r.landmarks?.[0];body=L?toBody(L):null;if(body&&vis(body,'sL','sR'))lastSeen=t;else body=null}catch(e){}}
+  /* chien de garde : si l'image ne bouge plus (son, voix, retour d'appli), on relance la vidéo */
+  if(stream&&video.currentTime!==lastVT){lastVT=video.currentTime;lastVTt=t}else if(stream&&t-lastVTt>1000){lastVTt=t;video.play().catch(()=>{})}
+  if(lm&&video.readyState>=2&&video.videoWidth&&t-lastDet>detGap){lastDet=t;
+    try{const vw=video.videoWidth,vh=video.videoHeight,fw=256,fh=Math.round(256*vh/vw);if(fc.width!==fw||fc.height!==fh){fc.width=fw;fc.height=fh}
+      fctx.drawImage(video,0,0,fw,fh);const t0=performance.now();
+      const r=lm.detectForVideo(fc,t);
+      const d=performance.now()-t0;detGap=Math.min(250,Math.max(50,d*1.6));const L=r.landmarks?.[0];body=L?toBody(L):null;if(body&&vis(body,'sL','sR'))lastSeen=t;else body=null}catch(e){}}
   g.clearRect(0,0,W,H);
   if(state==='frame')stepFrame(dt,t);
   else if(state==='pose'||state==='bravo')stepPose(dt,t);
